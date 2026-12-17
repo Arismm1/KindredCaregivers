@@ -44,7 +44,7 @@ bun run dev
 
 ## KindredCaregivers (app notes)
 
-- Forum content (threads, replies, members) lives in PostgreSQL, served by `server/` (Bun, port 3001, proxied at `/api`). Container: `kindred-pg`, named volume `kindredpg`. Start with `bun run server`; it migrates and seeds on first run.
+- Forum content (threads, replies, members, tips, kv) is served by `server/` (Bun locally on port 3001, Vercel serverless function `api/[...path].ts` in production). Storage: Postgres when `DATABASE_URL` is set (local container `kindred-pg`, volume `kindredpg`); otherwise a single JSON document in a private Vercel Blob (`BLOB_READ_WRITE_TOKEN`, ETag `ifMatch` optimistic concurrency with retry, see `server/json-store.ts`), or a local file when `KINDRED_STORE_FILE` is set. Seeds on first run either way.
 - Writes are authorised by a wallet `personal_sign` message (`src/lib/auth.ts`), verified server-side. No real names; display names only.
 - Tipping contract `KindredTips` on Arc Testnet: `0xc3b94feb1dad2e82b913db455b056f9095b6bd24` (tx `0xa7aaf9b2a7b661d48e7dc99a16ad8fbbc137f4fd88cdb272687582cdd8717d5d`, block ~77784989). Tips are 0.1 / 0.5 / 1 USDC only, sent via approve then `tip(to, postId, amount)`. Post ids are the database post ids.
 - `server/indexer.ts` scans `Tipped` events from `VITE_TIPS_DEPLOY_BLOCK` and stores them in `tips`; the leaderboard and profiles read from there. Demo members have no wallet, so their posts cannot receive tips.

@@ -1,9 +1,19 @@
 import postgres from 'postgres'
+import { mutateDoc, readDoc } from './json-store'
 
 const url = process.env.DATABASE_URL
-if (!url) throw new Error('DATABASE_URL is not set. Start Postgres and add DATABASE_URL to .env (see README).')
 
-export const sql = postgres(url, { max: 1, prepare: false, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : 'require' })
+/**
+ * Storage backend selection:
+ * - DATABASE_URL set  -> Postgres (original behaviour)
+ * - otherwise         -> single-document JSON store (Vercel Blob, or a
+ *                        local file when KINDRED_STORE_FILE is set)
+ */
+export const usePostgres = Boolean(url)
+
+export const sql = url
+  ? postgres(url, { max: 1, prepare: false, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : 'require' })
+  : (null as unknown as ReturnType<typeof postgres>)
 
 const SCHEMA = [
   `create table if not exists members (
@@ -46,14 +56,24 @@ const SCHEMA = [
 ]
 
 export async function migrate(): Promise<void> {
+  if (!usePostgres) return
   for (const stmt of SCHEMA) await sql.unsafe(stmt)
 }
 
 export async function getKv(k: string): Promise<string | null> {
+  if (!usePostgres) return (await readDoc()).kv[k] ?? null
   const rows = await sql`select v from kv where k = ${k}`
   return rows.length > 0 ? (rows[0].v as string) : null
 }
 
 export async function setKv(k: string, v: string): Promise<void> {
+  if (!usePostgres) {
+    await mutateDoc((doc) => {
+      const changed = doc.kv[k] !== v
+      doc.kv[k] = v
+      return { result: undefined, changed }
+    })
+    return
+  }
   await sql`insert into kv (k, v) values (${k}, ${v}) on conflict (k) do update set v = excluded.v`
 }

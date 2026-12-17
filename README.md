@@ -8,13 +8,13 @@ Built with [Arc Studio](https://studio.arc.io)
 - Arc Studio share: https://studio.arc.io/share/kindred-caregivers-community-forum-y6ny00tiyg
 - KindredTips contract (Arc Testnet): [`0xc3b94feb1dad2e82b913db455b056f9095b6bd24`](https://explorer.testnet.arc.io/address/0xc3b94feb1dad2e82b913db455b056f9095b6bd24)
 
-> Note: the Vercel deployment currently serves the frontend. The API server and PostgreSQL database run separately (see Development below), so posting, search, and tipping need the backend running.
+> The API runs as a Vercel serverless function (`api/[...path].ts`). Storage: if `DATABASE_URL` is set it uses Postgres; otherwise it keeps one JSON document (members, posts, tips, kv) in a private Vercel Blob store via `BLOB_READ_WRITE_TOKEN`, written with ETag optimistic concurrency. For local testing without either, set `KINDRED_STORE_FILE=/path/store.json`.
 
 ## Tech stack
 
 - React 18, Vite, TypeScript, Tailwind CSS, React Router
 - wagmi, viem, ConnectKit (injected wallet)
-- Bun API server (`server/`) with PostgreSQL
+- API in `server/` (Bun locally, Vercel serverless function in production); storage is Postgres when `DATABASE_URL` is set, otherwise a private Vercel Blob JSON document
 - Solidity tipping contract (`contracts/KindredTips.sol`, Foundry) on Arc Testnet
 
 ## Development

@@ -11,7 +11,8 @@ import {
 } from '../src/lib/auth'
 import { CATEGORY_SLUGS } from '../src/lib/categories'
 import type { CreateReplyBody, CreateThreadBody, HealthStatus, MemberLookup, UpdateProfileBody } from '../src/lib/types'
-import { migrate, sql } from './db'
+import { migrate, sql, usePostgres } from './db'
+import { UniqueError, mutateDoc, readDoc } from './json-store'
 import { status, syncTips } from './indexer'
 import { getProfile, getThread, leaderboard, listThreads } from './queries'
 import { seedIfEmpty } from './seed'
@@ -77,6 +78,31 @@ const isUnique = (err: unknown): boolean => {
 
 /** Returns the member key for a wallet, creating the anonymous profile on first post. */
 async function ensureMember(address: string, displayName: string, region: string): Promise<string> {
+  if (!usePostgres) {
+    const existing = (await readDoc()).members.find((m) => m.key === address)
+    if (existing) return existing.key
+    validateName(displayName, region)
+    try {
+      return await mutateDoc((doc) => {
+        if (doc.members.some((m) => m.key === address)) return { result: address, changed: false }
+        if (doc.members.some((m) => m.displayName.toLowerCase() === displayName.toLowerCase())) {
+          throw new UniqueError('duplicate key: display name taken')
+        }
+        doc.members.push({
+          key: address,
+          address,
+          displayName,
+          region: region || null,
+          isDemo: false,
+          createdAt: new Date().toISOString(),
+        })
+        return { result: address, changed: true }
+      })
+    } catch (err) {
+      if (isUnique(err)) throw new HttpError(409, 'That display name is already taken. Please pick another.')
+      throw err
+    }
+  }
   const rows = (await sql`select key from members where key = ${address}`) as { key: string }[]
   if (rows.length > 0) return rows[0].key
   validateName(displayName, region)
@@ -96,6 +122,31 @@ async function insertPost(
   kind: 'thread' | 'reply',
   fields: { threadId?: number; category?: string; title?: string; body: string; authorKey: string; signature: string },
 ): Promise<number> {
+  if (!usePostgres) {
+    try {
+      return await mutateDoc((doc) => {
+        if (doc.posts.some((x) => x.signature && x.signature === fields.signature)) {
+          throw new UniqueError('duplicate key: signature already submitted')
+        }
+        const id = doc.nextPostId++
+        doc.posts.push({
+          id,
+          kind,
+          threadId: fields.threadId ?? null,
+          category: fields.category ?? null,
+          title: fields.title ?? null,
+          body: fields.body,
+          authorKey: fields.authorKey,
+          signature: fields.signature,
+          createdAt: new Date().toISOString(),
+        })
+        return { result: id, changed: true }
+      })
+    } catch (err) {
+      if (isUnique(err)) throw new HttpError(409, 'This post was already submitted')
+      throw err
+    }
+  }
   try {
     const rows = (await sql`
       insert into posts (kind, thread_id, category, title, body, author_key, signature)
@@ -163,7 +214,9 @@ async function route(req: Request): Promise<Response> {
     const b = await readBody<CreateReplyBody>(req)
     const v = { threadId, body: str(b.body), displayName: str(b.displayName), region: str(b.region) }
     if (v.body.length < LIMITS.replyMin || v.body.length > LIMITS.replyMax) throw new HttpError(400, `Reply must be ${LIMITS.replyMin}-${LIMITS.replyMax} characters`)
-    const exists = (await sql`select 1 as x from posts where id = ${threadId} and kind = 'thread'`) as unknown as unknown[]
+    const exists = usePostgres
+      ? ((await sql`select 1 as x from posts where id = ${threadId} and kind = 'thread'`) as unknown as unknown[])
+      : (await readDoc()).posts.filter((x) => x.id === threadId && x.kind === 'thread')
     if (exists.length === 0) throw new HttpError(404, 'Thread not found')
     const address = await authorize('create_reply', b, replyFields(v))
     const authorKey = await ensureMember(address, v.displayName, v.region)
@@ -175,7 +228,15 @@ async function route(req: Request): Promise<Response> {
 
   const lookupMatch = /^\/members\/lookup\/(0x[0-9a-fA-F]{40})$/.exec(path)
   if (method === 'GET' && lookupMatch) {
-    const rows = (await sql`select key, display_name, region from members where key = ${lookupMatch[1].toLowerCase()}`) as {
+    const key = lookupMatch[1].toLowerCase()
+    if (!usePostgres) {
+      const m = (await readDoc()).members.find((x) => x.key === key)
+      const out: MemberLookup = m
+        ? { exists: true, key: m.key, displayName: m.displayName, region: m.region }
+        : { exists: false }
+      return json(out)
+    }
+    const rows = (await sql`select key, display_name, region from members where key = ${key}`) as {
       key: string
       display_name: string
       region: string | null
@@ -198,6 +259,25 @@ async function route(req: Request): Promise<Response> {
     const v = { displayName: str(b.displayName), region: str(b.region) }
     validateName(v.displayName, v.region)
     const address = await authorize('update_profile', b, profileFields(v))
+    if (!usePostgres) {
+      try {
+        const found = await mutateDoc((doc) => {
+          const m = doc.members.find((x) => x.key === address)
+          if (!m) return { result: false, changed: false }
+          if (doc.members.some((x) => x.key !== address && x.displayName.toLowerCase() === v.displayName.toLowerCase())) {
+            throw new UniqueError('duplicate key: display name taken')
+          }
+          m.displayName = v.displayName
+          m.region = v.region || null
+          return { result: true, changed: true }
+        })
+        if (!found) throw new HttpError(404, 'Post something first to create your profile')
+      } catch (err) {
+        if (isUnique(err)) throw new HttpError(409, 'That display name is already taken. Please pick another.')
+        throw err
+      }
+      return json({ ok: true })
+    }
     const rows = (await sql`select key from members where key = ${address}`) as unknown as unknown[]
     if (rows.length === 0) throw new HttpError(404, 'Post something first to create your profile')
     try {
@@ -220,7 +300,7 @@ async function route(req: Request): Promise<Response> {
 
 let ready: Promise<void> | null = null
 function init(): Promise<void> {
-  if (!ready) ready = (async () => { await migrate(); await seedIfEmpty() })()
+  if (!ready) ready = (async () => { await migrate(); await seedIfEmpty() })().catch((err) => { ready = null; throw err })
   return ready
 }
 

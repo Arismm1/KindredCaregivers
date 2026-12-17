@@ -1,6 +1,7 @@
 import { toEventSelector } from 'viem'
 import { getChain } from '../src/onchain-facts'
-import { getKv, setKv, sql } from './db'
+import { getKv, setKv, sql, usePostgres } from './db'
+import { mutateDoc, type StoreTip } from './json-store'
 
 const CHAIN_ID = 5042002
 const COMPASS_CHAIN = 'Arc_Testnet'
@@ -72,17 +73,40 @@ async function scan(): Promise<void> {
       }
       throw err
     }
-    for (const log of logs) {
-      await sql`
-        insert into tips (tx_hash, log_index, block_number, from_address, to_address, post_id, amount)
-        values (${log.transactionHash}, ${parseInt(log.logIndex, 16)}, ${parseInt(log.blockNumber, 16)},
-          ${addrFromTopic(log.topics[1])}, ${addrFromTopic(log.topics[2])},
-          ${BigInt(log.topics[3]).toString()}, ${BigInt(log.data).toString()})
-        on conflict do nothing
-      `
-    }
+    const tips: StoreTip[] = logs.map((log) => ({
+      txHash: log.transactionHash,
+      logIndex: parseInt(log.logIndex, 16),
+      blockNumber: parseInt(log.blockNumber, 16),
+      fromAddress: addrFromTopic(log.topics[1]),
+      toAddress: addrFromTopic(log.topics[2]),
+      postId: Number(BigInt(log.topics[3])),
+      amount: BigInt(log.data).toString(),
+    }))
     last = to
-    await setKv('tips_last_block', String(last))
+    if (usePostgres) {
+      for (const t of tips) {
+        await sql`
+          insert into tips (tx_hash, log_index, block_number, from_address, to_address, post_id, amount)
+          values (${t.txHash}, ${t.logIndex}, ${t.blockNumber},
+            ${t.fromAddress}, ${t.toAddress}, ${t.postId}, ${t.amount})
+          on conflict do nothing
+        `
+      }
+      await setKv('tips_last_block', String(last))
+    } else {
+      // Tips and the scan cursor land in the same document write.
+      await mutateDoc((doc) => {
+        let changed = doc.kv.tips_last_block !== String(last)
+        for (const t of tips) {
+          if (!doc.tips.some((x) => x.txHash === t.txHash && x.logIndex === t.logIndex)) {
+            doc.tips.push(t)
+            changed = true
+          }
+        }
+        doc.kv.tips_last_block = String(last)
+        return { result: undefined, changed }
+      })
+    }
     status.lastBlock = last
     status.behind = Math.max(0, head - last)
   }
