@@ -1,9 +1,9 @@
-import { SQL } from 'bun'
+import postgres from 'postgres'
 
 const url = process.env.DATABASE_URL
 if (!url) throw new Error('DATABASE_URL is not set. Start Postgres and add DATABASE_URL to .env (see README).')
 
-export const sql = new SQL(url)
+export const sql = postgres(url, { max: 1, prepare: false, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : 'require' })
 
 const SCHEMA = [
   `create table if not exists members (

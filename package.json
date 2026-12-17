@@ -1,5 +1,5 @@
 {
-  "name": "studio-app",
+  "name": "kindredcaregivers",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -13,7 +13,8 @@
     "check": "bash scripts/check.sh",
     "contracts:build": "forge build",
     "contracts:test": "forge test",
-    "server": "bun run server/index.ts"
+    "server": "bun run server/index.ts",
+    "build": "vite build"
   },
   "dependencies": {
     "@circle-fin/adapter-viem-v2": "^1.19.2",
@@ -30,6 +31,7 @@
     "connectkit": "^1.9.2",
     "framer-motion": "^11.15.0",
     "lucide-react": "^0.468.0",
+    "postgres": "^4.3.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "6",
