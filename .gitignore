@@ -1,0 +1,7 @@
+.env
+node_modules/
+dist/
+console.jsonl
+traces.jsonl
+contracts/out/
+contracts/cache/
